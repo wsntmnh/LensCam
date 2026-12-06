@@ -129,6 +129,9 @@ final class CameraModel: NSObject, ObservableObject {
 
     // 构图建议
     @Published var suggestion: ShotSuggestion?
+    @Published var aiInsight: AIInsight?
+    private let analyzer = SceneAnalyzer()
+    private var lastAISignature = ""
     @Published var guideHint: String?
     @Published var faceCount = 0
     @Published var suggestionHidden = false
@@ -251,8 +254,9 @@ final class CameraModel: NSObject, ObservableObject {
         session.sessionPreset = .photo
 
         let backLenses = buildLenses(for: .back)
-        if let first = backLenses.first {
-            attach(device: first.device)
+        let startIndex = defaultIndex(in: backLenses)
+        if backLenses.indices.contains(startIndex) {
+            attach(device: backLenses[startIndex].device)
         }
 
         if session.canAddOutput(photoOutput) {
@@ -280,9 +284,9 @@ final class CameraModel: NSObject, ObservableObject {
 
         DispatchQueue.main.async {
             self.lenses = backLenses
-            self.selectedLens = 0
+            self.selectedLens = startIndex
             self.position = .back
-            if let device = backLenses.first?.device {
+            if let device = backLenses.dropFirst(startIndex).first?.device {
                 self.refreshRanges(for: device)
             }
             self.syncRenderer()
@@ -300,6 +304,11 @@ final class CameraModel: NSObject, ObservableObject {
         } else {
             DispatchQueue.main.async { self.errorText = "无法打开这枚镜头" }
         }
+    }
+
+    /// 默认用 1x（广角主摄），不再默认跳到超广角
+    private func defaultIndex(in list: [Lens]) -> Int {
+        list.firstIndex { $0.device.deviceType == .builtInWideAngleCamera } ?? 0
     }
 
     private func buildLenses(for position: AVCaptureDevice.Position) -> [Lens] {
@@ -362,9 +371,10 @@ final class CameraModel: NSObject, ObservableObject {
             self.session.beginConfiguration()
             self.attach(device: chosen.device)
             self.session.commitConfiguration()
+            let index = self.defaultIndex(in: list)
             DispatchQueue.main.async {
                 self.lenses = list
-                self.selectedLens = 0
+                self.selectedLens = index
                 self.position = target
                 self.zoomFactor = 1
                 self.refreshRanges(for: chosen.device)
@@ -512,9 +522,30 @@ final class CameraModel: NSObject, ObservableObject {
         }
     }
 
+    private func applyAI(_ insight: AIInsight) {
+        aiInsight = insight
+        guard !suggestionHidden else { return }
+
+        let signature = "\(insight.sceneLabel)|\(insight.score)|\(insight.compositionHint)"
+        guard signature != lastAISignature else { return }
+        lastAISignature = signature
+
+        var detail = insight.detail
+        if insight.lookID != "original" {
+            detail += "（推荐「\(FilmLook.look(id: insight.lookID).name)」）"
+        }
+        suggestion = ShotSuggestion(title: "AI · \(insight.sceneLabel) · \(insight.score) 分",
+                                    detail: detail,
+                                    zoom: insight.zoom,
+                                    lookID: insight.lookID == "original" ? nil : insight.lookID)
+        guideHint = insight.compositionHint
+    }
+
     private func updateSuggestion(faceCount: Int, subjectX: CGFloat) {
         self.faceCount = faceCount
         guard !suggestionHidden else { return }
+        // 已经有 AI 结果就交给 AI，不再用规则覆盖
+        if aiInsight != nil { return }
 
         let now = Date()
         if let last = lastSuggestionAt, now.timeIntervalSince(last) < 1.5 { return }
@@ -706,6 +737,12 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureMe
                        from connection: AVCaptureConnection) {
         guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         frameCount += 1
+
+        let faces = faceCount
+        analyzer.request(buffer, faces: faces) { [weak self] insight in
+            self?.applyAI(insight)
+        }
+
         guard previewMode == .metal else { return }
         let image = CIImage(cvPixelBuffer: buffer).oriented(.right)
         renderer?.update(image)

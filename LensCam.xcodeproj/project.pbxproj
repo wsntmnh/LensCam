@@ -13,6 +13,7 @@
 		A10000000000000000000104 /* MetalPreviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000007 /* MetalPreviewView.swift */; };
 		A10000000000000000000105 /* FilmFilters.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000008 /* FilmFilters.swift */; };
 		A10000000000000000000107 /* PreviewLayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000009 /* PreviewLayerView.swift */; };
+		A10000000000000000000108 /* SceneAI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000000A /* SceneAI.swift */; };
 		A10000000000000000000106 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000004 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
@@ -23,6 +24,7 @@
 		A10000000000000000000007 /* MetalPreviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalPreviewView.swift; sourceTree = "<group>"; };
 		A10000000000000000000008 /* FilmFilters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilmFilters.swift; sourceTree = "<group>"; };
 		A10000000000000000000009 /* PreviewLayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewLayerView.swift; sourceTree = "<group>"; };
+		A1000000000000000000000A /* SceneAI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneAI.swift; sourceTree = "<group>"; };
 		A10000000000000000000004 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A10000000000000000000005 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A10000000000000000000006 /* LensCam.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = LensCam.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -56,6 +58,7 @@
 				A10000000000000000000007 /* MetalPreviewView.swift */,
 				A10000000000000000000008 /* FilmFilters.swift */,
 				A10000000000000000000009 /* PreviewLayerView.swift */,
+				A1000000000000000000000A /* SceneAI.swift */,
 				A10000000000000000000004 /* Assets.xcassets */,
 				A10000000000000000000005 /* Info.plist */,
 			);
@@ -146,6 +149,7 @@
 				A10000000000000000000104 /* MetalPreviewView.swift in Sources */,
 				A10000000000000000000105 /* FilmFilters.swift in Sources */,
 				A10000000000000000000107 /* PreviewLayerView.swift in Sources */,
+				A10000000000000000000108 /* SceneAI.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -213,7 +217,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				DEVELOPMENT_ASSET_PATHS = "";
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
@@ -223,7 +227,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.0.3;
+				MARKETING_VERSION = 2.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.shidongliang.lenscam;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -238,7 +242,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				DEVELOPMENT_ASSET_PATHS = "";
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
@@ -248,7 +252,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.0.3;
+				MARKETING_VERSION = 2.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.shidongliang.lenscam;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
