@@ -264,7 +264,7 @@ final class CameraModel: NSObject, ObservableObject {
                 device.focusPointOfInterest = devicePoint
                 device.focusMode = .autoFocus
             }
-            if device.isExposurePointOfInterestSupported && device.isExposureModeSupported(.autoExposure) {
+            if device.isExposurePointOfInterestSupported && device.isExposureModeSupported(.autoExpose) {
                 device.exposurePointOfInterest = devicePoint
                 if !isManualExposure {
                     device.exposureMode = .autoExpose
