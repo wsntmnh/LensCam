@@ -94,9 +94,7 @@ final class CameraModel: NSObject, ObservableObject {
     let renderer: PreviewRenderer?
 
     @Published var previewMode: PreviewMode = .metal
-    @Published var debugLine = ""
     private var frameCount = 0
-    private var fpsSeen = 0
     private var restartAttempt = 0
     private var stallDrawn = -1
     private var stallCount = 0
@@ -218,33 +216,21 @@ final class CameraModel: NSObject, ObservableObject {
         }
     }
 
-    /// 每秒刷新一次屏上诊断信息
+    /// 每秒检查一次：有帧但画不上去就退回系统预览
     private func startStats() {
         statsTimer?.invalidate()
         statsTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            let total = self.frameCount
-            let fps = total - self.fpsSeen
-            self.fpsSeen = total
-            let run = self.session.isRunning ? 1 : 0
-            let conn = self.videoOutput.connection(with: .video)?.isEnabled == true ? 1 : 0
-            let dev = self.currentInput?.device.localizedName ?? "-"
-            let mode = self.previewMode == .metal ? "M" : "L"
+            guard let self, self.previewMode == .metal else { return }
             let drawn = self.renderer?.presentedCount ?? 0
-            let gpu = self.renderer?.gpuError.map { String($0.prefix(28)) } ?? "-"
-            self.debugLine = "auth:\(self.isAuthorized ? 1 : 0) run:\(run) conn:\(conn) fps:\(fps) drawn:\(drawn) \(mode) gpu:\(gpu)"
-
-            // 有帧但画不上去（画的数量不再增长或 GPU 报错）就退回系统预览
-            if self.previewMode == .metal {
-                if self.stallDrawn == drawn && fps > 0 {
-                    self.stallCount += 1
-                } else {
-                    self.stallDrawn = drawn
-                    self.stallCount = 0
-                }
-                if self.stallCount >= 2 || self.renderer?.gpuError != nil {
-                    self.previewMode = .layer
-                }
+            let hasFrames = self.frameCount > 0
+            if self.stallDrawn == drawn && hasFrames {
+                self.stallCount += 1
+            } else {
+                self.stallDrawn = drawn
+                self.stallCount = 0
+            }
+            if self.stallCount >= 2 || self.renderer?.gpuError != nil {
+                self.previewMode = .layer
             }
         }
     }
