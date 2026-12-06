@@ -89,16 +89,34 @@ struct ContentView: View {
     private var previewArea: some View {
         GeometryReader { proxy in
             ZStack {
-                if let renderer = camera.renderer {
+                if camera.previewMode == .metal, let renderer = camera.renderer {
                     MetalPreviewView(renderer: renderer)
                 } else {
-                    Color.black
+                    PreviewLayerView(session: camera.session,
+                                     mirrored: camera.position == .front)
                 }
 
                 GuideOverlay(style: camera.guide)
 
                 if let point = focusPoint {
                     focusIndicator(at: point, size: proxy.size)
+                }
+
+                if camera.previewMode == .layer {
+                    VStack {
+                        Spacer()
+                        HStack {
+                            Spacer()
+                            Text("兼容预览 · 成片仍套滤镜")
+                                .font(.system(size: 9))
+                                .foregroundStyle(.white.opacity(0.7))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color.black.opacity(0.45))
+                                .clipShape(Capsule())
+                                .padding(8)
+                        }
+                    }
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))

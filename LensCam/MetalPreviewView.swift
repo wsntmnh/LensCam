@@ -51,9 +51,13 @@ final class PreviewRenderer: NSObject, MTKViewDelegate {
         let shouldMirror = mirrored
         lock.unlock()
 
+        let target = view.drawableSize
+        guard target.width > 1, target.height > 1 else { return }
+        let bounds = CGRect(origin: .zero, size: target)
+
+        // 没拿到帧也必须把 drawable 涂满，否则 CAMetalLayer 会露出未初始化的洋红
         guard var image = source else {
-            commandBuffer.present(drawable)
-            commandBuffer.commit()
+            fill(drawable: drawable, commandBuffer: commandBuffer, bounds: bounds, color: CIColor.black)
             return
         }
 
@@ -65,11 +69,9 @@ final class PreviewRenderer: NSObject, MTKViewDelegate {
 
         image = FilmEngine.makeImage(currentLook, image: image, intensity: currentIntensity)
 
-        let target = view.drawableSize
         let extent = image.extent
-        guard extent.width > 1, extent.height > 1, target.width > 1, target.height > 1 else {
-            commandBuffer.present(drawable)
-            commandBuffer.commit()
+        guard extent.width > 1, extent.height > 1 else {
+            fill(drawable: drawable, commandBuffer: commandBuffer, bounds: bounds, color: CIColor.black)
             return
         }
 
@@ -82,9 +84,19 @@ final class PreviewRenderer: NSObject, MTKViewDelegate {
         context.render(filled,
                        to: drawable.texture,
                        commandBuffer: commandBuffer,
-                       bounds: CGRect(origin: .zero, size: target),
+                       bounds: bounds,
                        colorSpace: colorSpace)
 
+        commandBuffer.present(drawable)
+        commandBuffer.commit()
+    }
+
+    /// 用纯色填满整个 drawable（没有可用帧时避免出现未初始化的洋红）
+    private func fill(drawable: CAMetalDrawable, commandBuffer: MTLCommandBuffer,
+                      bounds: CGRect, color: CIColor) {
+        let patch = CIImage(color: color).cropped(to: bounds)
+        context.render(patch, to: drawable.texture, commandBuffer: commandBuffer,
+                       bounds: bounds, colorSpace: colorSpace)
         commandBuffer.present(drawable)
         commandBuffer.commit()
     }

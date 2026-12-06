@@ -66,6 +66,11 @@ enum FlashSetting: Int {
     }
 }
 
+enum PreviewMode {
+    case metal
+    case layer
+}
+
 struct Lens: Identifiable {
     let id: Int
     let label: String
@@ -87,6 +92,9 @@ final class CameraModel: NSObject, ObservableObject {
     private var lastSuggestionAt: Date?
 
     let renderer: PreviewRenderer?
+
+    @Published var previewMode: PreviewMode = .metal
+    private var frameCount = 0
 
     // 权限
     @Published var isAuthorized = false
@@ -155,6 +163,21 @@ final class CameraModel: NSObject, ObservableObject {
         sessionQueue.async {
             self.configureSession()
             if !self.session.isRunning { self.session.startRunning() }
+            // metadataObjectTypes 必须在会话跑起来、且已有连接之后才设，否则会被静默忽略
+            if self.metadataOutput.connection(with: .video) != nil,
+               self.metadataOutput.availableMetadataObjectTypes.contains(.face) {
+                self.metadataOutput.metadataObjectTypes = [.face]
+            }
+            DispatchQueue.main.async { self.armPreviewWatchdog() }
+        }
+    }
+
+    /// 2.5 秒内一帧都没收到，就退回系统预览层，保证一定能看到画面
+    private func armPreviewWatchdog() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+            if self.frameCount == 0 && self.previewMode == .metal {
+                self.previewMode = .layer
+            }
         }
     }
 
@@ -162,30 +185,32 @@ final class CameraModel: NSObject, ObservableObject {
         session.beginConfiguration()
         session.sessionPreset = .photo
 
+        let backLenses = buildLenses(for: .back)
+        if let first = backLenses.first {
+            attach(device: first.device)
+        }
+
         if session.canAddOutput(photoOutput) {
             session.addOutput(photoOutput)
             photoOutput.maxPhotoQualityPrioritization = .quality
         }
 
+        if session.canAddOutput(metadataOutput) {
+            session.addOutput(metadataOutput)
+            metadataOutput.setMetadataObjectsDelegate(self, queue: videoQueue)
+        }
+
         if session.canAddOutput(videoOutput) {
             videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
             videoOutput.alwaysDiscardsLateVideoFrames = true
-            videoOutput.setSampleBufferDelegate(self, queue: videoQueue)
             session.addOutput(videoOutput)
+            // 代理必须在 addOutput 之后设置，否则有时收不到回调
+            videoOutput.setSampleBufferDelegate(self, queue: videoQueue)
+            videoOutput.connection(with: .video)?.isEnabled = true
+        } else {
+            DispatchQueue.main.async { self.previewMode = .layer }
         }
 
-        if session.canAddOutput(metadataOutput) {
-            metadataOutput.setMetadataObjectsDelegate(self, queue: videoQueue)
-            session.addOutput(metadataOutput)
-            if metadataOutput.availableMetadataObjectTypes.contains(.face) {
-                metadataOutput.metadataObjectTypes = [.face]
-            }
-        }
-
-        let backLenses = buildLenses(for: .back)
-        if let first = backLenses.first {
-            attach(device: first.device)
-        }
         session.commitConfiguration()
 
         DispatchQueue.main.async {
@@ -615,6 +640,8 @@ extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureMe
                        didOutput sampleBuffer: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
         guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        frameCount += 1
+        guard previewMode == .metal else { return }
         let image = CIImage(cvPixelBuffer: buffer).oriented(.right)
         renderer?.update(image)
     }
