@@ -1,7 +1,42 @@
 import AVFoundation
 import Combine
+import CoreImage
 import Photos
 import UIKit
+
+enum CaptureRatio: String, CaseIterable, Identifiable {
+    case fourThree = "4:3"
+    case square = "1:1"
+    case wide = "16:9"
+
+    var id: String { rawValue }
+
+    /// 竖屏下的 宽/高
+    var value: Double {
+        switch self {
+        case .fourThree: return 3.0 / 4.0
+        case .square: return 1.0
+        case .wide: return 9.0 / 16.0
+        }
+    }
+}
+
+enum GuideStyle: String, CaseIterable, Identifiable {
+    case none = "关"
+    case thirds = "三分"
+    case golden = "黄金"
+    case center = "中心"
+    case symmetric = "对称"
+
+    var id: String { rawValue }
+}
+
+struct ShotSuggestion: Equatable {
+    var title: String
+    var detail: String
+    var zoom: CGFloat?
+    var lookID: String?
+}
 
 enum FlashSetting: Int {
     case off = 0, auto = 1, on = 2
@@ -41,27 +76,50 @@ final class CameraModel: NSObject, ObservableObject {
 
     let session = AVCaptureSession()
     private let photoOutput = AVCapturePhotoOutput()
+    private let videoOutput = AVCaptureVideoDataOutput()
+    private let metadataOutput = AVCaptureMetadataOutput()
     private let sessionQueue = DispatchQueue(label: "lenscam.session")
+    private let videoQueue = DispatchQueue(label: "lenscam.video")
+    private let ciContext = CIContext(options: [.cacheIntermediates: false])
 
     private var currentInput: AVCaptureDeviceInput?
     private var processors: [PhotoProcessor] = []
+    private var lastSuggestionAt: Date?
 
+    let renderer: PreviewRenderer?
+
+    // 权限
     @Published var isAuthorized = false
-    @Published var isConfigured = false
     @Published var errorText: String?
 
+    // 镜头与参数
     @Published var lenses: [Lens] = []
     @Published var selectedLens = 0
     @Published var position: AVCaptureDevice.Position = .back
-
     @Published var zoomFactor: CGFloat = 1
     @Published var maxZoom: CGFloat = 8
 
+    // 拍摄设置
     @Published var flash: FlashSetting = .off
     @Published var timerSeconds = 0
-    @Published var showGrid = true
+    @Published var ratio: CaptureRatio = .fourThree
+    @Published var guide: GuideStyle = .thirds
+    @Published var showDateStamp = false
     @Published var countdown: Int?
+    @Published var isCapturing = false
+    @Published var lastPhoto: UIImage?
 
+    // 胶片
+    @Published var look: FilmLook = FilmLook.original { didSet { syncRenderer() } }
+    @Published var lookIntensity: Double = 1 { didSet { syncRenderer() } }
+
+    // 构图建议
+    @Published var suggestion: ShotSuggestion?
+    @Published var guideHint: String?
+    @Published var faceCount = 0
+    @Published var suggestionHidden = false
+
+    // 手动曝光
     @Published var exposureBias: Float = 0
     @Published var isManualExposure = false
     @Published var isoValue: Float = 100
@@ -69,10 +127,12 @@ final class CameraModel: NSObject, ObservableObject {
     @Published var isoRange: ClosedRange<Float> = 20...1600
     @Published var shutterRange: ClosedRange<Double> = (1.0 / 8000.0)...0.5
 
-    @Published var lastPhoto: UIImage?
-    @Published var isCapturing = false
+    override init() {
+        renderer = PreviewRenderer()
+        super.init()
+    }
 
-    // MARK: - 权限与启动
+    // MARK: - 启动与配置
 
     func start() {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
@@ -95,29 +155,37 @@ final class CameraModel: NSObject, ObservableObject {
         sessionQueue.async {
             self.configureSession()
             if !self.session.isRunning { self.session.startRunning() }
-            DispatchQueue.main.async {
-                self.isConfigured = true
-            }
         }
     }
-
-    // MARK: - 会话配置
 
     private func configureSession() {
         session.beginConfiguration()
         session.sessionPreset = .photo
 
-        if session.outputs.isEmpty, session.canAddOutput(photoOutput) {
+        if session.canAddOutput(photoOutput) {
             session.addOutput(photoOutput)
             photoOutput.maxPhotoQualityPrioritization = .quality
         }
 
-        let backLenses = buildLenses(for: .back)
+        if session.canAddOutput(videoOutput) {
+            videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+            videoOutput.alwaysDiscardsLateVideoFrames = true
+            videoOutput.setSampleBufferDelegate(self, queue: videoQueue)
+            session.addOutput(videoOutput)
+        }
 
+        if session.canAddOutput(metadataOutput) {
+            metadataOutput.setMetadataObjectsDelegate(self, queue: videoQueue)
+            session.addOutput(metadataOutput)
+            if metadataOutput.availableMetadataObjectTypes.contains(.face) {
+                metadataOutput.metadataObjectTypes = [.face]
+            }
+        }
+
+        let backLenses = buildLenses(for: .back)
         if let first = backLenses.first {
             attach(device: first.device)
         }
-
         session.commitConfiguration()
 
         DispatchQueue.main.async {
@@ -127,6 +195,7 @@ final class CameraModel: NSObject, ObservableObject {
             if let device = backLenses.first?.device {
                 self.refreshRanges(for: device)
             }
+            self.syncRenderer()
         }
     }
 
@@ -153,9 +222,7 @@ final class CameraModel: NSObject, ObservableObject {
                                                          mediaType: .video,
                                                          position: position)
         let devices = discovery.devices
-        guard let wide = devices.first(where: { $0.deviceType == .builtInWideAngleCamera }) else {
-            return []
-        }
+        guard let wide = devices.first(where: { $0.deviceType == .builtInWideAngleCamera }) else { return [] }
         let wideFOV = Double(max(wide.activeFormat.videoFieldOfView, 1))
 
         var items: [Lens] = devices.map { device in
@@ -174,16 +241,10 @@ final class CameraModel: NSObject, ObservableObject {
         }
 
         items.sort { lhs, rhs in
-            let l = Double(lhs.label.dropLast()) ?? 1
-            let r = Double(rhs.label.dropLast()) ?? 1
-            return l < r
+            (Double(lhs.label.dropLast()) ?? 1) < (Double(rhs.label.dropLast()) ?? 1)
         }
-        return items.enumerated().map { index, item in
-            Lens(id: index, label: item.label, device: item.device)
-        }
+        return items.enumerated().map { Lens(id: $0.offset, label: $0.element.label, device: $0.element.device) }
     }
-
-    // MARK: - 镜头切换
 
     func selectLens(index: Int) {
         guard index != selectedLens, index >= 0, index < lenses.count else { return }
@@ -217,6 +278,7 @@ final class CameraModel: NSObject, ObservableObject {
                 self.position = target
                 self.zoomFactor = 1
                 self.refreshRanges(for: chosen.device)
+                self.syncRenderer()
             }
         }
     }
@@ -230,12 +292,15 @@ final class CameraModel: NSObject, ObservableObject {
         shutterRange = minSeconds...maxSeconds
         isoValue = min(max(isoValue, isoRange.lowerBound), isoRange.upperBound)
         shutterSeconds = min(max(shutterSeconds, shutterRange.lowerBound), shutterRange.upperBound)
-        if isManualExposure, let device = currentInput?.device {
-            applyManualExposure(device: device)
-        }
     }
 
-    // MARK: - 变焦
+    // MARK: - 胶片预览
+
+    private func syncRenderer() {
+        renderer?.configure(look: look, intensity: lookIntensity, mirrored: position == .front)
+    }
+
+    // MARK: - 变焦 / 对焦
 
     func setZoom(_ factor: CGFloat) {
         guard let device = currentInput?.device else { return }
@@ -254,10 +319,11 @@ final class CameraModel: NSObject, ObservableObject {
         setZoom(zoomFactor * scale)
     }
 
-    // MARK: - 对焦与测光
-
-    func focus(devicePoint: CGPoint) {
+    /// 竖屏预览坐标（0..1）换算到传感器坐标
+    func focus(normalized point: CGPoint) {
         guard let device = currentInput?.device else { return }
+        let devicePoint = CGPoint(x: min(max(point.y, 0.02), 0.98),
+                                  y: min(max(1 - point.x, 0.02), 0.98))
         do {
             try device.lockForConfiguration()
             if device.isFocusPointOfInterestSupported && device.isFocusModeSupported(.autoFocus) {
@@ -330,9 +396,8 @@ final class CameraModel: NSObject, ObservableObject {
 
     private func applyManualExposure(device: AVCaptureDevice) {
         let format = device.activeFormat
-        let minSeconds = CMTimeGetSeconds(format.minExposureDuration)
-        let maxSeconds = CMTimeGetSeconds(format.maxExposureDuration)
-        let seconds = min(max(shutterSeconds, minSeconds), maxSeconds)
+        let seconds = min(max(shutterSeconds, CMTimeGetSeconds(format.minExposureDuration)),
+                          CMTimeGetSeconds(format.maxExposureDuration))
         let iso = min(max(isoValue, format.minISO), format.maxISO)
         do {
             try device.lockForConfiguration()
@@ -342,6 +407,47 @@ final class CameraModel: NSObject, ObservableObject {
             device.unlockForConfiguration()
         } catch {
             return
+        }
+    }
+
+    // MARK: - 建议
+
+    func adoptSuggestion() {
+        guard let suggestion = suggestion else { return }
+        if let zoom = suggestion.zoom {
+            setZoom(zoom)
+        }
+        if let id = suggestion.lookID {
+            look = FilmLook.look(id: id)
+        }
+    }
+
+    private func updateSuggestion(faceCount: Int, subjectX: CGFloat) {
+        self.faceCount = faceCount
+        guard !suggestionHidden else { return }
+
+        let now = Date()
+        if let last = lastSuggestionAt, now.timeIntervalSince(last) < 1.5 { return }
+        lastSuggestionAt = now
+
+        if faceCount > 0 {
+            suggestion = ShotSuggestion(title: "\(faceCount) 张人脸 · 建议 2x 人像",
+                                        detail: "人像用 2x 主体更突出，「奶油」更贴肤色",
+                                        zoom: 2,
+                                        lookID: "cream")
+            if subjectX < 0.4 {
+                guideHint = "主体偏左，手机往左带一点"
+            } else if subjectX > 0.6 {
+                guideHint = "主体偏右，手机往右带一点"
+            } else {
+                guideHint = nil
+            }
+        } else {
+            suggestion = ShotSuggestion(title: "没有人脸 · 建议 1x 广角",
+                                        detail: "风景静物用 1x 更自然，「青绿」适合日常光",
+                                        zoom: 1,
+                                        lookID: "jade")
+            guideHint = nil
         }
     }
 
@@ -377,25 +483,32 @@ final class CameraModel: NSObject, ObservableObject {
 
         let settings = AVCapturePhotoSettings()
         settings.flashMode = device.hasFlash ? flash.captureMode : .off
-        if let connection = photoOutput.connection(with: .video) {
-            if connection.isVideoOrientationSupported {
-                connection.videoOrientation = .portrait
-            }
-            if position == .front, connection.isVideoMirroringSupported {
-                connection.isVideoMirrored = true
-            }
-        }
 
-        let processor = PhotoProcessor { [weak self] image, data, error in
+        let look = self.look
+        let intensity = self.lookIntensity
+        let ratio = self.ratio.value
+        let mirror = position == .front
+        let stamp = showDateStamp
+
+        let processor = PhotoProcessor { [weak self] data, error in
             guard let self = self else { return }
-            DispatchQueue.main.async {
-                self.isCapturing = false
-                if let error = error {
+            if let error = error {
+                DispatchQueue.main.async {
+                    self.isCapturing = false
                     self.errorText = "拍摄失败：\(error.localizedDescription)"
-                    return
                 }
-                if let image = image { self.lastPhoto = image }
-                if let data = data { self.saveToLibrary(data: data) }
+                return
+            }
+            guard let data = data else {
+                DispatchQueue.main.async {
+                    self.isCapturing = false
+                    self.errorText = "没有拿到照片数据"
+                }
+                return
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                self.develop(data: data, look: look, intensity: intensity,
+                             ratio: ratio, mirror: mirror, stamp: stamp)
             }
         }
 
@@ -406,7 +519,73 @@ final class CameraModel: NSObject, ObservableObject {
         photoOutput.capturePhoto(with: settings, delegate: processor)
     }
 
-    // MARK: - 存相册
+    /// 成片：旋转 → 翻转 → 套滤镜 → 裁比例 → 日期戳 → JPEG
+    private func develop(data: Data, look: FilmLook, intensity: Double,
+                         ratio: Double, mirror: Bool, stamp: Bool) {
+        guard let raw = CIImage(data: data) else {
+            DispatchQueue.main.async {
+                self.isCapturing = false
+                self.errorText = "照片解析失败"
+            }
+            return
+        }
+        var image = raw.oriented(.right)
+        if mirror {
+            let extent = image.extent
+            image = image.transformed(by: CGAffineTransform(scaleX: -1, y: 1))
+                .transformed(by: CGAffineTransform(translationX: extent.minX + extent.maxX, y: 0))
+        }
+        let filtered = FilmEngine.makeImage(look, image: image, intensity: intensity)
+        let cropped = FilmEngine.centerCrop(filtered, ratio: ratio)
+
+        guard let cgImage = ciContext.createCGImage(cropped, from: cropped.extent) else {
+            DispatchQueue.main.async {
+                self.isCapturing = false
+                self.errorText = "照片生成失败"
+            }
+            return
+        }
+        var photo = UIImage(cgImage: cgImage)
+        if stamp {
+            photo = self.dateStamped(photo)
+        }
+        guard let jpeg = photo.jpegData(compressionQuality: 0.95) else {
+            DispatchQueue.main.async {
+                self.isCapturing = false
+                self.errorText = "压缩失败"
+            }
+            return
+        }
+        DispatchQueue.main.async {
+            self.isCapturing = false
+            self.lastPhoto = photo
+            self.suggestionHidden = false
+            self.saveToLibrary(data: jpeg)
+        }
+    }
+
+    private func dateStamped(_ image: UIImage) -> UIImage {
+        let size = image.size
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let text = Date().formatted(date: .numeric, time: .shortened)
+        return renderer.image { _ in
+            image.draw(at: .zero)
+            let fontSize = max(size.height * 0.021, 14)
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: UIFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .medium),
+                .foregroundColor: UIColor.white.withAlphaComponent(0.94)
+            ]
+            let textSize = text.size(withAttributes: attributes)
+            let margin = size.width * 0.045
+            let origin = CGPoint(x: margin, y: size.height - textSize.height - margin)
+            let padding = max(size.width * 0.012, 4)
+            let plate = CGRect(x: origin.x - padding, y: origin.y - padding * 0.45,
+                               width: textSize.width + padding * 2, height: textSize.height + padding * 0.9)
+            UIColor.black.withAlphaComponent(0.3).setFill()
+            UIBezierPath(roundedRect: plate, cornerRadius: padding).fill()
+            text.draw(at: origin, withAttributes: attributes)
+        }
+    }
 
     private func saveToLibrary(data: Data) {
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
@@ -428,11 +607,41 @@ final class CameraModel: NSObject, ObservableObject {
     }
 }
 
+// MARK: - 视频帧与元数据
+
+extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureMetadataOutputObjectsDelegate {
+
+    func captureOutput(_ output: AVCaptureOutput,
+                       didOutput sampleBuffer: CMSampleBuffer,
+                       from connection: AVCaptureConnection) {
+        guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let image = CIImage(cvPixelBuffer: buffer).oriented(.right)
+        renderer?.update(image)
+    }
+
+    func metadataOutput(_ output: AVCaptureMetadataOutput,
+                        didOutput metadataObjects: [AVMetadataObject],
+                        from connection: AVCaptureConnection) {
+        var count = 0
+        var sum: CGFloat = 0
+        for object in metadataObjects {
+            guard let face = object as? AVMetadataFaceObject else { continue }
+            count += 1
+            // 传感器是横向的：横向的 midY 对应竖屏画面的横轴
+            sum += 1 - face.bounds.midY
+        }
+        let center = count > 0 ? sum / CGFloat(count) : 0.5
+        DispatchQueue.main.async {
+            self.updateSuggestion(faceCount: count, subjectX: center)
+        }
+    }
+}
+
 final class PhotoProcessor: NSObject, AVCapturePhotoCaptureDelegate {
-    private let completion: (UIImage?, Data?, Error?) -> Void
+    private let completion: (Data?, Error?) -> Void
     private var finished = false
 
-    init(completion: @escaping (UIImage?, Data?, Error?) -> Void) {
+    init(completion: @escaping (Data?, Error?) -> Void) {
         self.completion = completion
         super.init()
     }
@@ -443,13 +652,9 @@ final class PhotoProcessor: NSObject, AVCapturePhotoCaptureDelegate {
         guard !finished else { return }
         finished = true
         if let error = error {
-            completion(nil, nil, error)
+            completion(nil, error)
             return
         }
-        guard let data = photo.fileDataRepresentation(), let image = UIImage(data: data) else {
-            completion(nil, nil, nil)
-            return
-        }
-        completion(image, data, nil)
+        completion(photo.fileDataRepresentation(), nil)
     }
 }

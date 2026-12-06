@@ -1,0 +1,111 @@
+import SwiftUI
+import MetalKit
+import CoreImage
+
+/// 用 Metal 把 CIImage 画到 MTKView 上：滤镜在 GPU 上跑，预览就是成片效果
+final class PreviewRenderer: NSObject, MTKViewDelegate {
+
+    let device: MTLDevice
+    private let commandQueue: MTLCommandQueue
+    private let context: CIContext
+    private let colorSpace = CGColorSpaceCreateDeviceRGB()
+    private let lock = NSLock()
+    private var frame: CIImage?
+
+    private var look: FilmLook = FilmLook.original
+    private var intensity: Double = 1
+    private var mirrored = false
+
+    init?(metalDevice: MTLDevice? = MTLCreateSystemDefaultDevice()) {
+        guard let device = metalDevice, let queue = device.makeCommandQueue() else { return nil }
+        self.device = device
+        self.commandQueue = queue
+        self.context = CIContext(mtlDevice: device, options: [.cacheIntermediates: false])
+        super.init()
+    }
+
+    func configure(look: FilmLook, intensity: Double, mirrored: Bool) {
+        lock.lock()
+        self.look = look
+        self.intensity = intensity
+        self.mirrored = mirrored
+        lock.unlock()
+    }
+
+    func update(_ image: CIImage?) {
+        lock.lock()
+        frame = image
+        lock.unlock()
+    }
+
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+
+    func draw(in view: MTKView) {
+        guard let drawable = view.currentDrawable,
+              let commandBuffer = commandQueue.makeCommandBuffer() else { return }
+
+        lock.lock()
+        let source = frame
+        let currentLook = look
+        let currentIntensity = intensity
+        let shouldMirror = mirrored
+        lock.unlock()
+
+        guard var image = source else {
+            commandBuffer.present(drawable)
+            commandBuffer.commit()
+            return
+        }
+
+        if shouldMirror {
+            let extent = image.extent
+            image = image.transformed(by: CGAffineTransform(scaleX: -1, y: 1))
+                .transformed(by: CGAffineTransform(translationX: extent.minX + extent.maxX, y: 0))
+        }
+
+        image = FilmEngine.makeImage(currentLook, image: image, intensity: currentIntensity)
+
+        let target = view.drawableSize
+        let extent = image.extent
+        guard extent.width > 1, extent.height > 1, target.width > 1, target.height > 1 else {
+            commandBuffer.present(drawable)
+            commandBuffer.commit()
+            return
+        }
+
+        let scale = max(target.width / extent.width, target.height / extent.height)
+        let scaled = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let dx = (target.width - scaled.extent.width) / 2 - scaled.extent.origin.x
+        let dy = (target.height - scaled.extent.height) / 2 - scaled.extent.origin.y
+        let filled = scaled.transformed(by: CGAffineTransform(translationX: dx, y: dy))
+
+        context.render(filled,
+                       to: drawable.texture,
+                       commandBuffer: commandBuffer,
+                       bounds: CGRect(origin: .zero, size: target),
+                       colorSpace: colorSpace)
+
+        commandBuffer.present(drawable)
+        commandBuffer.commit()
+    }
+}
+
+struct MetalPreviewView: UIViewRepresentable {
+    let renderer: PreviewRenderer
+
+    func makeUIView(context: Context) -> MTKView {
+        let view = MTKView(frame: .zero, device: renderer.device)
+        view.delegate = renderer
+        view.colorPixelFormat = .bgra8Unorm
+        view.framebufferOnly = true
+        view.preferredFramesPerSecond = 30
+        view.isPaused = false
+        view.enableSetNeedsDisplay = false
+        view.autoResizeDrawable = true
+        view.backgroundColor = .black
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ uiView: MTKView, context: Context) {}
+}
