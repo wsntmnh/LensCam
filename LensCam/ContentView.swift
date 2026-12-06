@@ -222,8 +222,8 @@ struct ContentView: View {
             }
 
             sliderRow(title: "ISO", value: String(format: "%.0f", camera.isoValue),
-                      binding: Binding(get: { camera.isoValue },
-                                       set: { camera.setISO($0) }),
+                      binding: Binding(get: { Double(camera.isoValue) },
+                                       set: { camera.setISO(Float($0)) }),
                       range: Double(camera.isoRange.lowerBound)...Double(camera.isoRange.upperBound))
                 .disabled(!camera.isManualExposure)
 
