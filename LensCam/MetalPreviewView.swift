@@ -11,6 +11,8 @@ final class PreviewRenderer: NSObject, MTKViewDelegate {
     private let colorSpace = CGColorSpaceCreateDeviceRGB()
     private let lock = NSLock()
     private var frame: CIImage?
+    /// 已提交上屏的帧数，用来判断“有帧但没画出来”
+    private(set) var presentedCount = 0
 
     private var look: FilmLook = FilmLook.original
     private var intensity: Double = 1
@@ -89,6 +91,7 @@ final class PreviewRenderer: NSObject, MTKViewDelegate {
 
         commandBuffer.present(drawable)
         commandBuffer.commit()
+        presentedCount += 1
     }
 
     /// 用纯色填满整个 drawable（没有可用帧时避免出现未初始化的洋红）
@@ -99,6 +102,7 @@ final class PreviewRenderer: NSObject, MTKViewDelegate {
                        bounds: bounds, colorSpace: colorSpace)
         commandBuffer.present(drawable)
         commandBuffer.commit()
+        presentedCount += 1
     }
 }
 

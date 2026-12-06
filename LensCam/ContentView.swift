@@ -102,6 +102,21 @@ struct ContentView: View {
                     focusIndicator(at: point, size: proxy.size)
                 }
 
+                // 诊断信息（定位预览问题用，修好后删除）
+                VStack {
+                    HStack {
+                        Text(camera.debugLine)
+                            .font(.system(size: 8, design: .monospaced))
+                            .foregroundStyle(.yellow.opacity(0.9))
+                            .lineLimit(2)
+                            .padding(4)
+                            .background(Color.black.opacity(0.5))
+                        Spacer()
+                    }
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+
                 if camera.previewMode == .layer {
                     VStack {
                         Spacer()

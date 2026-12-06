@@ -94,7 +94,11 @@ final class CameraModel: NSObject, ObservableObject {
     let renderer: PreviewRenderer?
 
     @Published var previewMode: PreviewMode = .metal
+    @Published var debugLine = ""
     private var frameCount = 0
+    private var fpsSeen = 0
+    private var restartAttempt = 0
+    private var statsTimer: Timer?
 
     // 权限
     @Published var isAuthorized = false
@@ -168,16 +172,60 @@ final class CameraModel: NSObject, ObservableObject {
                self.metadataOutput.availableMetadataObjectTypes.contains(.face) {
                 self.metadataOutput.metadataObjectTypes = [.face]
             }
+            DispatchQueue.main.async {
+                self.startStats()
+                self.armPreviewWatchdog()
+            }
+        }
+    }
+
+    /// 启动后逐级自检：没帧就重启会话（最多两次，第二次换 high 预设），有帧但没上屏就退回系统预览层
+    private func armPreviewWatchdog() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            guard let self else { return }
+            if self.frameCount == 0 {
+                if self.restartAttempt < 2 {
+                    self.restartAttempt += 1
+                    self.rebuildSession()
+                } else {
+                    self.previewMode = .layer
+                }
+            } else if self.previewMode == .metal, (self.renderer?.presentedCount ?? 0) == 0 {
+                self.previewMode = .layer
+            }
+        }
+    }
+
+    private func rebuildSession() {
+        sessionQueue.async {
+            if self.session.isRunning { self.session.stopRunning() }
+            if self.restartAttempt >= 2 {
+                self.session.beginConfiguration()
+                self.session.sessionPreset = .high
+                if self.session.outputs.contains(self.metadataOutput) {
+                    self.session.removeOutput(self.metadataOutput)
+                }
+                self.session.commitConfiguration()
+            }
+            self.session.startRunning()
             DispatchQueue.main.async { self.armPreviewWatchdog() }
         }
     }
 
-    /// 2.5 秒内一帧都没收到，就退回系统预览层，保证一定能看到画面
-    private func armPreviewWatchdog() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
-            if self.frameCount == 0 && self.previewMode == .metal {
-                self.previewMode = .layer
-            }
+    /// 每秒刷新一次屏上诊断信息
+    private func startStats() {
+        statsTimer?.invalidate()
+        statsTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let total = self.frameCount
+            let fps = total - self.fpsSeen
+            self.fpsSeen = total
+            let run = self.session.isRunning ? 1 : 0
+            let conn = self.videoOutput.connection(with: .video)?.isEnabled == true ? 1 : 0
+            let dev = self.currentInput?.device.localizedName ?? "-"
+            let mode = self.previewMode == .metal ? "M" : "L"
+            let drawn = self.renderer?.presentedCount ?? 0
+            self.debugLine = "auth:\(self.isAuthorized ? 1 : 0) run:\(run) in:\(self.session.inputs.count) out:\(self.session.outputs.count) conn:\(conn) fps:\(fps) drawn:\(drawn) \(mode) \(dev)"
         }
     }
 
