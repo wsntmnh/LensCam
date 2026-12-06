@@ -13,6 +13,9 @@ final class PreviewRenderer: NSObject, MTKViewDelegate {
     private var frame: CIImage?
     /// 已提交上屏的帧数，用来判断“有帧但没画出来”
     private(set) var presentedCount = 0
+    /// GPU 侧报错（CoreImage 写不进 drawable 时会在这里体现）
+    private(set) var gpuError: String?
+    private var checkedFrames = 0
 
     private var look: FilmLook = FilmLook.original
     private var intensity: Double = 1
@@ -92,9 +95,20 @@ final class PreviewRenderer: NSObject, MTKViewDelegate {
         commandBuffer.present(drawable)
         commandBuffer.commit()
         presentedCount += 1
+        verifyIfNeeded(commandBuffer)
     }
 
     /// 用纯色填满整个 drawable（没有可用帧时避免出现未初始化的洋红）
+    /// 只在最前面几帧同步检查一次，确认 GPU 真的写成功了
+    private func verifyIfNeeded(_ commandBuffer: MTLCommandBuffer) {
+        guard checkedFrames < 6, gpuError == nil else { return }
+        checkedFrames += 1
+        commandBuffer.waitUntilCompleted()
+        if let error = commandBuffer.error {
+            gpuError = error.localizedDescription
+        }
+    }
+
     private func fill(drawable: CAMetalDrawable, commandBuffer: MTLCommandBuffer,
                       bounds: CGRect, color: CIColor) {
         let patch = CIImage(color: color).cropped(to: bounds)
@@ -113,7 +127,7 @@ struct MetalPreviewView: UIViewRepresentable {
         let view = MTKView(frame: .zero, device: renderer.device)
         view.delegate = renderer
         view.colorPixelFormat = .bgra8Unorm
-        view.framebufferOnly = true
+        view.framebufferOnly = false
         view.preferredFramesPerSecond = 30
         view.isPaused = false
         view.enableSetNeedsDisplay = false

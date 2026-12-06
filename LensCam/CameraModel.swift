@@ -98,6 +98,8 @@ final class CameraModel: NSObject, ObservableObject {
     private var frameCount = 0
     private var fpsSeen = 0
     private var restartAttempt = 0
+    private var stallDrawn = -1
+    private var stallCount = 0
     private var statsTimer: Timer?
 
     // 权限
@@ -190,7 +192,8 @@ final class CameraModel: NSObject, ObservableObject {
                 } else {
                     self.previewMode = .layer
                 }
-            } else if self.previewMode == .metal, (self.renderer?.presentedCount ?? 0) == 0 {
+            } else if self.previewMode == .metal,
+                      self.renderer?.gpuError != nil || (self.renderer?.presentedCount ?? 0) == 0 {
                 self.previewMode = .layer
             }
         }
@@ -225,7 +228,21 @@ final class CameraModel: NSObject, ObservableObject {
             let dev = self.currentInput?.device.localizedName ?? "-"
             let mode = self.previewMode == .metal ? "M" : "L"
             let drawn = self.renderer?.presentedCount ?? 0
-            self.debugLine = "auth:\(self.isAuthorized ? 1 : 0) run:\(run) in:\(self.session.inputs.count) out:\(self.session.outputs.count) conn:\(conn) fps:\(fps) drawn:\(drawn) \(mode) \(dev)"
+            let gpu = self.renderer?.gpuError.map { String($0.prefix(28)) } ?? "-"
+            self.debugLine = "auth:\(self.isAuthorized ? 1 : 0) run:\(run) conn:\(conn) fps:\(fps) drawn:\(drawn) \(mode) gpu:\(gpu)"
+
+            // 有帧但画不上去（画的数量不再增长或 GPU 报错）就退回系统预览
+            if self.previewMode == .metal {
+                if self.stallDrawn == drawn && fps > 0 {
+                    self.stallCount += 1
+                } else {
+                    self.stallDrawn = drawn
+                    self.stallCount = 0
+                }
+                if self.stallCount >= 2 || self.renderer?.gpuError != nil {
+                    self.previewMode = .layer
+                }
+            }
         }
     }
 
